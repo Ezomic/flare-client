@@ -10,6 +10,7 @@ use Thijssensoftware\FlareClient\Payload\PayloadBuilder;
 use Thijssensoftware\FlareClient\Transport\Delivery;
 use Thijssensoftware\FlareClient\Transport\Transport;
 use Throwable;
+use WeakMap;
 
 /**
  * The one entry point.
@@ -30,10 +31,23 @@ class Reporter
 
     private bool $reported = false;
 
+    /**
+     * Laravel reports a failed job or scheduled task twice: the JobFailed or
+     * ScheduledTaskFailed event fires first, then the worker or schedule:run
+     * hands the same exception to the handler. The event carries the context
+     * and the handler does not, and flare groups by source, so the second
+     * report would open a second group for the same failure.
+     *
+     * @var WeakMap<Throwable, true>
+     */
+    private WeakMap $sent;
+
     public function __construct(
         private readonly PayloadBuilder $payloads,
         private readonly Transport $transport,
-    ) {}
+    ) {
+        $this->sent = new WeakMap;
+    }
 
     /**
      * @param  array<string, mixed>  $origin
@@ -54,11 +68,12 @@ class Reporter
         try {
             $this->reporting = true;
 
-            if (! $this->enabled($source) || $this->shouldIgnore($e)) {
+            if (! $this->enabled($source) || $this->shouldIgnore($e) || isset($this->sent[$e])) {
                 return Delivery::Skipped;
             }
 
             $this->reported = true;
+            $this->sent[$e] = true;
 
             return $this->transport->send($this->payloads->build($e, $source, $origin, $level));
         } catch (Throwable $failure) {

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Console\Events\ScheduledBackgroundTaskFinished;
 use Illuminate\Console\Events\ScheduledTaskFailed;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Queue\Job;
 use Illuminate\Foundation\Testing\WithConsoleEvents;
 use Illuminate\Queue\Events\JobFailed;
@@ -64,6 +65,60 @@ it('reports a failing scheduled task with the command and its cron expression', 
         ->and($sent['origin']['command'])->toContain('inspire')
         ->and($sent['origin']['schedule_expression'])->toBe('20 3 * * *')
         ->and($sent['exception']['message'])->toBe('Task blew up');
+});
+
+it('reports a failed job once, in its job group, when the worker then hands it to the handler', function (): void {
+    $sources = [];
+
+    Http::fake(function ($request) use (&$sources) {
+        $sources[] = $request->data()['source'];
+
+        return Http::response([], 202);
+    });
+
+    $job = Mockery::mock(Job::class);
+    $job->shouldReceive('resolveName')->andReturn('App\Jobs\SendInvoice');
+    $job->shouldReceive('getQueue')->andReturn('default');
+    $job->shouldReceive('attempts')->andReturn(3);
+    $job->shouldReceive('payload')->andReturn([]);
+
+    $exception = new RuntimeException('Job blew up');
+
+    // The order Laravel's worker uses: the event inside process(), then the
+    // handler in runJob().
+    event(new JobFailed('database', $job, $exception));
+    app(ExceptionHandler::class)->report($exception);
+
+    expect($sources)->toBe(['job']);
+});
+
+it('reports a failed scheduled task once, in its schedule group, when schedule:run then hands it to the handler', function (): void {
+    $sources = [];
+
+    Http::fake(function ($request) use (&$sources) {
+        $sources[] = $request->data()['source'];
+
+        return Http::response([], 202);
+    });
+
+    $task = app(Schedule::class)->command('inspire')->dailyAt('03:20');
+    $exception = new RuntimeException('Task blew up');
+
+    event(new ScheduledTaskFailed($task, $exception));
+    app(ExceptionHandler::class)->report($exception);
+
+    expect($sources)->toBe(['schedule']);
+});
+
+it('still reports a different exception after a failed scheduled task', function (): void {
+    Http::fake(['*' => Http::response([], 202)]);
+
+    $task = app(Schedule::class)->command('inspire')->dailyAt('03:20');
+
+    event(new ScheduledTaskFailed($task, new RuntimeException('Task blew up')));
+    app(ExceptionHandler::class)->report(new RuntimeException('Something else'));
+
+    Http::assertSentCount(2);
 });
 
 it('reports a background scheduled task that exits non-zero', function (): void {
