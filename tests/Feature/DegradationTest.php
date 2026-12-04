@@ -53,7 +53,7 @@ it('loses the event rather than throwing when the spool disk is broken', functio
 
     // Neither of these has anything useful to do, and both must stay quiet.
     $spool->forget('anything.jsonl');
-    $spool->rewrite('anything.jsonl', [['event_id' => 'one']]);
+    $spool->release('anything.jsonl.sending-1-1', [['event_id' => 'one']]);
 
     expect($spool->totalBytes())->toBe(0);
 });

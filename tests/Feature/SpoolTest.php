@@ -68,14 +68,99 @@ it('returns nothing for a file that is not there', function (): void {
     expect(app(Spool::class)->read('flare-spool/missing.jsonl'))->toBe([]);
 });
 
-it('deletes the file when rewritten with nothing left', function (): void {
+it('deletes the claim when released with nothing left', function (): void {
     $spool = app(Spool::class);
     $spool->push(['event_id' => 'one']);
 
-    $file = $spool->files()[0];
-    $spool->rewrite($file, []);
+    $claimed = $spool->claim($spool->files()[0]);
+    $spool->release((string) $claimed, []);
 
-    expect($spool->files())->toBeEmpty();
+    expect(Storage::disk('local')->files('flare-spool'))->toBeEmpty();
+});
+
+it('keeps what workers spool while the flush is sending the same file', function (): void {
+    $spool = app(Spool::class);
+    $spool->push(['event_id' => 'one']);
+    $spool->push(['event_id' => 'two']);
+
+    // A worker reporting inline while flare is slow appends to today's file
+    // in the middle of the flush's request.
+    Http::fake(function () use ($spool) {
+        $spool->push(['event_id' => 'during']);
+
+        return Http::response(['accepted' => 1], 202);
+    });
+
+    $this->artisan('flare:flush')->assertOk();
+
+    $events = array_merge(...array_map($spool->read(...), $spool->files()));
+
+    expect(array_column($events, 'event_id'))->toEqualCanonicalizing(['during', 'two'])
+        ->and(Storage::disk('local')->files('flare-spool'))->toHaveCount(1);
+});
+
+it('finishes a claim left by a flush that died, and leaves a recent one alone', function (): void {
+    $line = json_encode(['event_id' => 'orphan'])."\n";
+
+    Storage::disk('local')->put('flare-spool/2026-08-01.jsonl.sending-1-'.(time() - 3600), $line);
+    $busy = 'flare-spool/2026-08-02.jsonl.sending-2-'.time();
+    Storage::disk('local')->put($busy, json_encode(['event_id' => 'busy'])."\n");
+
+    $posted = [];
+
+    Http::fake(function ($request) use (&$posted) {
+        $posted[] = array_column($request->data()['events'], 'event_id');
+
+        return Http::response(['accepted' => 1], 202);
+    });
+
+    $this->artisan('flare:flush')->expectsOutputToContain('Flushed 1 event(s).')->assertOk();
+
+    expect($posted)->toBe([['orphan']])
+        ->and(Storage::disk('local')->files('flare-spool'))->toBe([$busy]);
+});
+
+it('hands the leftovers of a stale claim back under its original name', function (): void {
+    Storage::disk('local')->put('flare-spool/2026-08-01.jsonl.sending-1-'.(time() - 3600), json_encode(['event_id' => 'orphan'])."\n");
+
+    Http::fake(['*' => Http::response(['message' => 'nope'], 503)]);
+
+    $this->artisan('flare:flush')->assertOk();
+
+    expect(Storage::disk('local')->files('flare-spool'))->toBe(['flare-spool/2026-08-01.jsonl'])
+        ->and(app(Spool::class)->read('flare-spool/2026-08-01.jsonl'))->toBe([['event_id' => 'orphan']]);
+});
+
+it('keeps the claim when its leftovers cannot be handed back', function (): void {
+    $spool = app(Spool::class);
+    $claimed = 'flare-spool/2026-08-01.jsonl.sending-1-1';
+
+    Storage::disk('local')->put($claimed, json_encode(['event_id' => 'one'])."\n");
+    // A directory where the file should go makes the append fail.
+    Storage::disk('local')->makeDirectory('flare-spool/2026-08-01.jsonl');
+
+    $spool->release($claimed, [['event_id' => 'one']]);
+
+    expect(Storage::disk('local')->exists($claimed))->toBeTrue();
+});
+
+it('skips a file another flush claimed first', function (): void {
+    Storage::disk('local')->put('flare-spool/2026-08-01.jsonl', json_encode(['event_id' => 'one'])."\n");
+
+    app()->instance(Spool::class, new class extends Spool
+    {
+        public function claim(string $path): ?string
+        {
+            return null;
+        }
+    });
+
+    Http::fake();
+
+    $this->artisan('flare:flush')->assertOk();
+
+    Http::assertNothingSent();
+    expect(Storage::disk('local')->exists('flare-spool/2026-08-01.jsonl'))->toBeTrue();
 });
 
 it('flushes spooled events and clears them', function (): void {
