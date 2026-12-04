@@ -109,6 +109,67 @@ it('scrubs request input, headers and the query string end to end', function ():
         ->and($sent['request']['input']['amount'])->toBe(100);
 });
 
+it('keeps personal details out of request input unless send_pii is on', function (): void {
+    config()->set('flare-client.frames.context_lines', 0);
+
+    $sent = [];
+
+    Http::fake(function ($request) use (&$sent) {
+        $sent[] = $request->data();
+
+        return Http::response([], 202);
+    });
+
+    Route::post('/register', function (): void {
+        throw new RuntimeException('Boom');
+    });
+
+    $form = [
+        'email' => 'jan@example.nl',
+        'name' => 'Jan Jansen',
+        'phone' => '0612345678',
+        'company' => ['address' => 'Dorpsstraat 1'],
+        'note' => 'call jan@example.nl first',
+        'plan' => 'pro',
+    ];
+
+    $this->post('/register', $form);
+
+    config()->set('flare-client.sanitise.send_pii', true);
+
+    $this->post('/register', $form);
+
+    expect($sent[0]['request']['input'])->toBe([
+        'email' => Sanitiser::REDACTED,
+        'name' => Sanitiser::REDACTED,
+        'phone' => Sanitiser::REDACTED,
+        'company' => ['address' => Sanitiser::REDACTED],
+        'note' => 'call '.Sanitiser::REDACTED.' first',
+        'plan' => 'pro',
+    ])
+        ->and($sent[1]['request']['input'])->toBe($form);
+});
+
+it('keeps personal details out of the origin block unless send_pii is on', function (): void {
+    $origin = [
+        'channel' => 'stack',
+        'context' => ['email' => 'jan@example.nl', 'user_name' => 'jan', 'invoice_id' => 4821],
+    ];
+
+    $payload = app(PayloadBuilder::class)->build(new RuntimeException('Boom'), Source::Log, $origin);
+
+    expect($payload['origin'])->toBe([
+        'channel' => 'stack',
+        'context' => ['email' => Sanitiser::REDACTED, 'user_name' => Sanitiser::REDACTED, 'invoice_id' => 4821],
+    ]);
+
+    config()->set('flare-client.sanitise.send_pii', true);
+
+    $payload = app(PayloadBuilder::class)->build(new RuntimeException('Boom'), Source::Log, $origin);
+
+    expect($payload['origin'])->toBe($origin);
+});
+
 it('records the origin block for a non-http source', function (): void {
     $payload = app(PayloadBuilder::class)->build(
         new RuntimeException('Scheduled task failed'),

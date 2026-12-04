@@ -56,7 +56,7 @@ class PayloadBuilder
             'request' => $this->request($source),
             'user' => $this->user(),
             'context' => $this->context(),
-            'origin' => $origin === [] ? null : $this->sanitiser->scrubArray($origin),
+            'origin' => $origin === [] ? null : $this->scrubData($origin),
             'breadcrumbs' => $breadcrumbs === [] ? null : $breadcrumbs,
         ], fn (mixed $value): bool => $value !== null)));
     }
@@ -283,7 +283,7 @@ class PayloadBuilder
             return null;
         }
 
-        $scrubbed = $this->sanitiser->scrubArray($request->all());
+        $scrubbed = $this->scrubData($request->all());
 
         $encoded = json_encode($scrubbed);
         $max = $this->intConfig('flare-client.sanitise.max_body_bytes', 8192);
@@ -393,6 +393,20 @@ class PayloadBuilder
         $env = config('flare-client.environment', 'production');
 
         return is_string($env) ? $env : 'production';
+    }
+
+    /**
+     * Request input and log context carry whatever the app put there, which
+     * is where a registering visitor's email, name and phone end up.
+     *
+     * @param  array<array-key, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private function scrubData(array $data): array
+    {
+        return $this->sendPii()
+            ? $this->sanitiser->scrubArray($data)
+            : $this->sanitiser->scrubProps($data);
     }
 
     private function sendPii(): bool
