@@ -327,6 +327,9 @@ Query strings get the same treatment as bodies, which is easy to forget: a passw
 the token right there in `?token=`.
 
 `FLARE_SEND_PII` defaults to **false**, so no IP addresses and no email addresses leave the app.
+With it off, request input and the context of a job, task or log record also lose anything under a
+personal key name (email, phone, name, address, birth date, postcode) and any email address written
+inside a value.
 `FLARE_SEND_USER` defaults to true and sends only the user id.
 
 Publish the config to change any of it:
