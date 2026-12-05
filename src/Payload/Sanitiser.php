@@ -37,6 +37,9 @@ class Sanitiser
 
     private const EMAIL = '/[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+/';
 
+    // bcrypt and argon2 hashes, as a failed insert into users quotes them.
+    private const PASSWORD_HASH = '/\$2[abxy]\$\d\d\$[.\/A-Za-z0-9]{53}|\$argon2(?:id|i|d)\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+\/]+\$[A-Za-z0-9+\/]+/';
+
     private const BEARER = '/\bBearer\s+[A-Za-z0-9\-._~+\/]+=*/i';
 
     // Not \b: there is no word boundary between "_" and a letter, so a prefixed
@@ -258,7 +261,8 @@ class Sanitiser
 
     private function scrubInline(string $value): string
     {
-        $clean = preg_replace(self::BEARER, 'Bearer '.self::REDACTED, $value) ?? $value;
+        $clean = preg_replace(self::PASSWORD_HASH, self::REDACTED, $value) ?? $value;
+        $clean = preg_replace(self::BEARER, 'Bearer '.self::REDACTED, $clean) ?? $clean;
         $clean = preg_replace(self::ASSIGNED_SECRET, '$1$2'.self::REDACTED, $clean) ?? $clean;
 
         return preg_replace(self::EMAIL, self::REDACTED, $clean) ?? $clean;

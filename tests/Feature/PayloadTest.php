@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
@@ -209,6 +210,41 @@ it('scrubs inline secrets and emails in the message of every link in the chain',
     'inline token' => ['Webhook rejected, token=whsec9f8e7d6c', 'whsec9f8e7d6c'],
     'api key in a url' => ['Client error: `GET https://api.example.com/v1/rates?api_key=k3y123abc&base=EUR` resulted in a `401 Unauthorized` response', 'k3y123abc'],
     'email' => ['insert into users (name, email) values (Jan, jan@example.nl)', 'jan@example.nl'],
+]);
+
+describe('query exceptions', function (): void {
+    beforeEach(function (): void {
+        $this->hash = '$2y$12$'.str_repeat('aB3.', 13).'x';
+        $this->query = new QueryException(
+            'mysql',
+            'insert into users (name, email, password) values (?, ?, ?)',
+            ['Jan Jansen', 'jan@example.nl', $this->hash],
+            new PDOException('SQLSTATE[23000]: Integrity constraint violation'),
+        );
+    });
+
+    it('quotes the sql with its placeholders, not the row, when send_pii is off', function (): void {
+        $message = app(PayloadBuilder::class)->build($this->query, Source::Http)['exception']['message'];
+
+        expect($message)->not->toContain('Jan Jansen')->not->toContain('jan@example.nl')->not->toContain($this->hash)
+            ->and($message)->toContain('SQLSTATE[23000]')
+            ->and($message)->toEndWith('SQL: insert into users (name, email, password) values (?, ?, ?))');
+    });
+
+    it('keeps the bindings with send_pii on, but never the password hash or the address', function (): void {
+        config()->set('flare-client.sanitise.send_pii', true);
+
+        $message = app(PayloadBuilder::class)->build($this->query, Source::Http)['exception']['message'];
+
+        expect($message)->toContain('Jan Jansen')->not->toContain($this->hash)->not->toContain('jan@example.nl');
+    });
+});
+
+it('filters bcrypt and argon2 hashes from any message', function (string $hash): void {
+    expect(app(Sanitiser::class)->scrubMessage("values (Jan, {$hash}, 1)"))->toBe('values (Jan, '.Sanitiser::REDACTED.', 1)');
+})->with([
+    'bcrypt' => ['$2y$12$'.str_repeat('aB3/', 13).'x'],
+    'argon2id' => ['$argon2id$v=19$m=65536,t=4,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG'],
 ]);
 
 it('omits the request block when running in the console', function (): void {
