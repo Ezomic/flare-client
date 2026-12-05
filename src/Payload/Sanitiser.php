@@ -33,6 +33,8 @@ class Sanitiser
 
     private const PERSONAL_KEY = '/(e-?mail|phone|mobile|telephone|(?:^|[_-])tel$|first.?name|last.?name|full.?name|sur.?name|user.?name|^name$|address|birth|postcode|postal)/i';
 
+    private const URL_HEADERS = ['referer', 'origin', 'x-original-url', 'x-forwarded-uri', 'x-rewrite-url'];
+
     private const QUERY_KEY = '/^(?:code|auth.?code|verification.?code)$/i';
 
     private const EMAIL = '/[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+/';
@@ -127,10 +129,23 @@ class Sanitiser
 
             $clean[$key] = in_array($key, $denied, true)
                 ? self::REDACTED
-                : $this->scrubValue($value);
+                : $this->scrubHeaderValue($value, in_array($key, self::URL_HEADERS, true));
         }
 
         return $clean;
+    }
+
+    private function scrubHeaderValue(mixed $value, bool $isUrl): mixed
+    {
+        if (is_array($value)) {
+            return array_map(fn (mixed $item): mixed => $this->scrubHeaderValue($item, $isUrl), $value);
+        }
+
+        if (! is_string($value)) {
+            return $this->scrubValue($value);
+        }
+
+        return $isUrl ? $this->scrubUrl($value) : $this->scrubMessage($value);
     }
 
     /**
