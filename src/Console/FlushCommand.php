@@ -34,6 +34,12 @@ class FlushCommand extends Command
      */
     private const BATCH_BYTES = 200_000;
 
+    /**
+     * Twice the five minutes the scheduler's overlap lock lasts, so a claim
+     * this old belongs to a flush that is no longer running.
+     */
+    private const STALE_CLAIM_SECONDS = 600;
+
     protected $signature = 'flare:flush
         {--limit=10 : Maximum spool files to drain in one run}
         {--batches=10 : Maximum batch requests to send in one run}';
@@ -57,7 +63,7 @@ class FlushCommand extends Command
 
     private function flushEvents(Spool $spool, Transport $transport): int
     {
-        $files = $spool->files();
+        $files = $this->files($spool);
 
         if ($files === []) {
             $this->info('Nothing spooled.');
@@ -69,12 +75,21 @@ class FlushCommand extends Command
         $batchesLeft = max((int) $this->option('batches'), 1);
         $sent = 0;
 
-        foreach (array_slice($files, 0, max($limit, 1)) as $file) {
+        foreach (array_slice($files, 0, max($limit, 1)) as [$path, $claimed]) {
             // Stopped before the next file rather than rewriting it unchanged:
             // that would reset its age, which is how the doctor spots a flush
             // that is not running.
             if ($batchesLeft === 0) {
                 break;
+            }
+
+            // Claimed by rename before reading, so events workers append while
+            // this file is being sent land in a new file instead of being
+            // overwritten when the leftovers are written back.
+            $file = $claimed ? $path : $spool->claim($path);
+
+            if ($file === null) {
+                continue;
             }
 
             $events = $spool->read($file);
@@ -92,7 +107,7 @@ class FlushCommand extends Command
 
             $remaining = $this->drain($transport, $sending, $sent);
 
-            $spool->rewrite($file, [...$remaining, ...$deferred]);
+            $spool->release($file, [...$remaining, ...$deferred]);
 
             if ($remaining !== []) {
                 // flare stopped taking events part way through: unreachable,
@@ -108,6 +123,26 @@ class FlushCommand extends Command
         $this->info(sprintf('Flushed %d event(s).', $sent));
 
         return self::SUCCESS;
+    }
+
+    /**
+     * Claims left behind by a flush that died part way, then the live files.
+     *
+     * @return array<int, array{string, bool}>
+     */
+    private function files(Spool $spool): array
+    {
+        $files = [];
+
+        foreach ($spool->staleClaims(self::STALE_CLAIM_SECONDS) as $claim) {
+            $files[] = [$claim, true];
+        }
+
+        foreach ($spool->files() as $file) {
+            $files[] = [$file, false];
+        }
+
+        return $files;
     }
 
     /**

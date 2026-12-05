@@ -186,16 +186,17 @@ class Spool
     }
 
     /**
+     * Hands what is left of a claimed file back to the spool and drops the claim.
+     *
+     * Appended under the same lock as push(), never written over: while the
+     * claim was being sent, workers may have started a new file under the
+     * original name, and replacing that file would lose their events. If the
+     * append fails the claim is kept, and a later flush finishes it once stale.
+     *
      * @param  array<int, array<string, mixed>>  $events
      */
-    public function rewrite(string $path, array $events): void
+    public function release(string $claimed, array $events): void
     {
-        if ($events === []) {
-            $this->forget($path);
-
-            return;
-        }
-
         $lines = [];
 
         foreach ($events as $event) {
@@ -207,10 +208,17 @@ class Spool
         }
 
         try {
-            Storage::disk($this->disk)->put($path, implode("\n", $lines)."\n");
+            if ($lines === [] || $this->append($this->unclaimed($claimed), implode("\n", $lines))) {
+                $this->forget($claimed);
+            }
         } catch (Throwable) {
-            // Leave the file as it was rather than risk truncating it.
+            // Keep the claim rather than lose the events in it.
         }
+    }
+
+    private function unclaimed(string $claimed): string
+    {
+        return (string) preg_replace('/'.preg_quote(self::CLAIM, '/').'\d+-\d+$/', '', $claimed);
     }
 
     /**
