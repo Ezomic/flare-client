@@ -372,6 +372,38 @@ it('redacts a secret inside a sentence, not only a message that is one', functio
         ->and($crumb['context']['url'])->toContain('page=2');
 });
 
+it('keeps emails, names and phone numbers out of breadcrumbs when send_pii is off', function (): void {
+    Log::info('Invoice sent to jan@example.nl', [
+        'email' => 'jan@example.nl',
+        'name' => 'Jan Jansen',
+        'phone' => '0612345678',
+        'customer' => ['last_name' => 'Jansen'],
+        'note' => 'Could not store attachment on mailbox piet@example.nl',
+        'invoice' => 4821,
+    ]);
+
+    $crumb = crumbsFor()[0];
+    $encoded = json_encode($crumb);
+
+    foreach (['jan@example.nl', 'Jan Jansen', '0612345678', 'Jansen', 'piet@example.nl'] as $personal) {
+        expect($encoded)->not->toContain($personal);
+    }
+
+    expect($crumb['message'])->toBe('Invoice sent to [filtered]')
+        ->and($crumb['context']['invoice'])->toBe(4821);
+});
+
+it('keeps personal context keys when send_pii is on', function (): void {
+    config()->set('flare-client.sanitise.send_pii', true);
+
+    Log::info('Invoice sent', ['name' => 'Jan Jansen', 'password' => 'hunter2']);
+
+    $context = crumbsFor()[0]['context'];
+
+    expect($context['name'])->toBe('Jan Jansen')
+        ->and($context['password'])->toBe('[filtered]');
+});
+
 it('does not spend a walk over a huge context on every log line', function (): void {
     $started = hrtime(true);
 

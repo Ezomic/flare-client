@@ -237,7 +237,7 @@ final class Breadcrumbs
     {
         $value = mb_convert_encoding(substr($value, 0, self::MAX_RAW_BYTES), 'UTF-8', 'UTF-8');
 
-        return mb_substr($this->redactInline($this->sanitiser->scrubString($value)), 0, $chars);
+        return mb_substr($this->redactInline($this->sanitiser->scrubMessage($value)), 0, $chars);
     }
 
     private function redactInline(string $value): string
@@ -255,7 +255,10 @@ final class Breadcrumbs
             return null;
         }
 
-        $scrubbed = $this->sanitiser->scrubArray($this->clip($context));
+        $clipped = $this->clip($context);
+        $scrubbed = config('flare-client.sanitise.send_pii', false) === true
+            ? $this->sanitiser->scrubArray($clipped)
+            : $this->sanitiser->scrubProps($clipped);
 
         // Encoded here so invalid UTF-8 deep in a value is substituted now,
         // instead of making the whole payload unencodable later.
