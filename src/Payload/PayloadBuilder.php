@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Thijssensoftware\FlareClient\Payload;
 
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Illuminate\Support\Facades\App;
@@ -105,7 +106,7 @@ class PayloadBuilder
     {
         return [
             'class' => $e::class,
-            'message' => $this->sanitiser->scrubMessage($e->getMessage()),
+            'message' => $this->sanitiser->scrubMessage($this->message($e)),
             'code' => $e->getCode(),
             'file' => $e->getFile(),
             'line' => $e->getLine(),
@@ -407,6 +408,24 @@ class PayloadBuilder
         return $this->sendPii()
             ? $this->sanitiser->scrubArray($data)
             : $this->sanitiser->scrubProps($data);
+    }
+
+    /**
+     * A query exception writes its bindings into the SQL it quotes: the name, address and
+     * password hash of the row being inserted. Without send_pii the SQL is quoted with its
+     * placeholders instead.
+     */
+    private function message(Throwable $e): string
+    {
+        if (! $e instanceof QueryException || $this->sendPii()) {
+            return $e->getMessage();
+        }
+
+        return preg_replace_callback(
+            '/SQL: .*\)$/s',
+            fn (): string => 'SQL: '.$e->getSql().')',
+            $e->getMessage(),
+        ) ?? $e->getMessage();
     }
 
     private function sendPii(): bool
