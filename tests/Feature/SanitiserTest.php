@@ -51,6 +51,32 @@ it('redacts denied headers and keeps the rest', function (): void {
         ->and($clean['accept'])->toBe(['application/json']);
 });
 
+it('scrubs a referer like the request url, so a reset token and email do not leak', function (): void {
+    $token = str_repeat('a1b2', 16);
+
+    $clean = $this->sanitiser->scrubHeaders([
+        'Referer' => ['https://billr.example/reset-password/'.$token.'?email=jan%40example.nl'],
+        'Origin' => ['https://billr.example'],
+        'X-Original-Url' => ['/email/verify/42/abc?expires=1700000000&signature=deadbeef'],
+    ]);
+
+    expect($clean['referer'][0])->toBe('https://billr.example/reset-password/'.Sanitiser::REDACTED.'?email='.urlencode(Sanitiser::REDACTED))
+        ->and($clean['origin'])->toBe(['https://billr.example'])
+        ->and($clean['x-original-url'][0])->not->toContain('deadbeef');
+});
+
+it('filters inline secrets and emails in other header values', function (): void {
+    $clean = $this->sanitiser->scrubHeaders([
+        'X-Debug' => ['sent by jan@example.nl with token=abc123'],
+        'Content-Length' => 42,
+        'Accept' => ['text/html', 'application/json'],
+    ]);
+
+    expect($clean['x-debug'][0])->not->toContain('jan@example.nl')->not->toContain('abc123')
+        ->and($clean['content-length'])->toBe(42)
+        ->and($clean['accept'])->toBe(['text/html', 'application/json']);
+});
+
 it('scrubs the query string, which is where reset tokens live', function (): void {
     $url = $this->sanitiser->scrubUrl('https://billr.test/reset?token=abc123&email=a@b.com&page=2');
 
